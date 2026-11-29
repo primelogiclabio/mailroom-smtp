@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.primelogiclab.mailroom</groupId>
         <artifactId>mailroom-smtp-parent</artifactId>
-        <version>0.1.0-SNAPSHOT</version>
+        <version>0.2.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>mailroom-smtp</artifactId>
