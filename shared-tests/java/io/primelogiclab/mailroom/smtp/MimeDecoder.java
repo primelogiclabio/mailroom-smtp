@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -50,8 +51,18 @@ final class MimeDecoder {
     }
 
     static Email decode(FakeSmtpServer.Received received) {
+        return decode(received.data, received.recipients);
+    }
+
+    /**
+     * Decodes a message's source.
+     *
+     * @param data       the source
+     * @param envelope   the envelope recipients, or at least those not in To or Cc (which become Bcc)
+     */
+    static Email decode(byte[] data, List<String> envelope) {
         try {
-            return decode(parse(received.data), received);
+            return decode(parse(data), envelope);
         } catch (MessagingException e) {
             throw new AssertionError("can't read the message", e);
         } catch (IOException e) {
@@ -59,8 +70,7 @@ final class MimeDecoder {
         }
     }
 
-    private static Email decode(MimeMessage message, FakeSmtpServer.Received received)
-            throws MessagingException, IOException {
+    private static Email decode(MimeMessage message, List<String> envelope) throws MessagingException, IOException {
         Email.Builder email = Email.builder();
         email.from(address((InternetAddress) message.getFrom()[0]));
         String replyTo = message.getHeader("Reply-To", ",");
@@ -86,7 +96,7 @@ final class MimeDecoder {
                 }
             }
         }
-        for (String recipient : received.recipients) {
+        for (String recipient : envelope) {
             if (!shown.contains(recipient.toLowerCase(Locale.ROOT))) {
                 email.bcc(recipient);
             }

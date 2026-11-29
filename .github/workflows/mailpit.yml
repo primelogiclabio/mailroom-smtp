@@ -1,0 +1,65 @@
+# Not from mailroom-parent's templates: this repo's own integration tests against a real SMTP server, Mailpit.
+# MailpitTest runs the TCK's mapping contract over STARTTLS and plain SMTP with a login, and reads each message back
+# through Mailpit's API. The other tests run in ci.yml.
+name: mailpit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mailpit:
+    name: mailpit on JDK ${{ matrix.jdk }}
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: ['8', '21', '25']
+    runs-on: ubuntu-latest
+    services:
+      mailpit:
+        image: axllent/mailpit:v1.34.0
+        ports:
+          - 1025:1025
+          - 8025:8025
+        env:
+          # A fixed login, also over plain SMTP (the transport allows that to loopback hosts only), and STARTTLS with
+          # a self-signed certificate for localhost that Mailpit makes at start.
+          MP_SMTP_AUTH: 'tck:tck-password'
+          MP_SMTP_AUTH_ALLOW_INSECURE: 'true'
+          MP_SMTP_TLS_CERT: 'sans:localhost'
+          MP_SMTP_TLS_KEY: 'sans:localhost'
+        options: >-
+          --health-cmd "/mailpit readyz"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v7
+      # As in ci.yml: all three JDKs go into ~/.m2/toolchains.xml; the last one, 21, runs Maven.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            25
+            21
+          cache: maven
+      - name: Test against Mailpit on JDK ${{ matrix.jdk }}
+        env:
+          MAILPIT_API: http://localhost:8025
+        run: >-
+          ./mvnw -B verify -Dtest.jdk=${{ matrix.jdk }}
+          -Dtest='MailpitTest*' -Dsurefire.failIfNoSpecifiedTests=false
+
+  # One check to require in the branch ruleset, like ci.yml's build-ok: fails unless every Mailpit job passed.
+  mailpit-ok:
+    needs: [mailpit]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.mailpit.result }}" = success

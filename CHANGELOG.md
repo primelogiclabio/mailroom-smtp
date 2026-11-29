@@ -5,6 +5,13 @@ All notable changes to mailroom-smtp are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Integration tests against Mailpit (SMTP-3): `MailpitTest` runs the TCK's `MappingContract` over STARTTLS (Mailpit's
+  generated certificate, host name checked) and plain SMTP with a login, plus a batch, a refused login and an
+  untrusted certificate, reading each message back through Mailpit's API. CI runs it in its own `mailpit.yml`
+  workflow on JDK 8, 21 and 25, with Mailpit 1.34.0 as a service container; locally it needs `MAILPIT_API`.
+
 ### Changed
 
 - Each SMTP reply now maps to its failure kind (SMTP-2): a refused login (535, 534, 538, any 5xx to `AUTH`) or 530 is

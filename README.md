@@ -283,6 +283,21 @@ The tests send to a fake SMTP server on loopback (`FakeSmtpServer`), which speak
 with a login, and pass mailroom's TCK contracts (mapping, redaction, precheck) through it. Its certificates are made
 at test time by the running JDK's `keytool`, so no key is kept in the repository.
 
+### Tests against Mailpit
+
+`MailpitTest` sends to a real SMTP server, [Mailpit](https://mailpit.axllent.org/), and reads each message back
+through its API: the TCK's mapping contract over STARTTLS (trusting the certificate Mailpit makes at start, host name
+checked) and over plain SMTP, both with a login. It runs only when `MAILPIT_API` is set. CI runs it in
+`.github/workflows/mailpit.yml`, with Mailpit as a service container, on JDK 8, 21 and 25. To run it locally, start
+Mailpit with Docker (or Podman, the same arguments):
+
+```
+docker run -d --rm --name mailpit -p 127.0.0.1:1025:1025 -p 127.0.0.1:8025:8025 \n    -e MP_SMTP_AUTH=tck:tck-password -e MP_SMTP_AUTH_ALLOW_INSECURE=true \n    -e MP_SMTP_TLS_CERT=sans:localhost -e MP_SMTP_TLS_KEY=sans:localhost axllent/mailpit:v1.34.0
+MAILPIT_API=http://localhost:8025 ./mvnw verify -Dtest.jdk=21 -Dtest='MailpitTest*' -Dsurefire.failIfNoSpecifiedTests=false
+```
+
+`MAILPIT_SMTP_PORT` sets the SMTP port if it isn't 1025. Each test deletes Mailpit's messages first.
+
 ## Compatibility
 
 | mailroom-smtp | Runs on | Built with |
