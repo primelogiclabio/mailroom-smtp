@@ -5,8 +5,194 @@ on-premises relay, a provider's SMTP service, or [Mailpit](https://mailpit.axlle
 mailroom app can use SMTP next to its other providers, with routing and failover. It is built on the Jakarta Mail 2.1
 API with [Eclipse Angus Mail](https://eclipse-ee4j.github.io/angus-mail/) as the implementation.
 
-> **Status:** early development. The modules are empty skeletons; the transport arrives in the next steps, and there
-> is no release yet. Snapshots are published from `main`.
+> **Status:** early development. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
+> or plain SMTP, with a login. Failures are only sorted by phase so far: mapping each SMTP reply code comes next.
+> There is no release yet; snapshots are published from `main`.
+
+## Quick start
+
+### 1. Add the dependency
+
+Pick the set by the Java your app runs on: `mailroom-smtp` on Java 21 or newer, `mailroom-smtp-java8` on Java 8 to
+20. It brings `mailroom-core` of the same set, the Jakarta Mail API and Angus Mail with it. The artifacts come from
+`repo.primelogiclab.io`; add its repositories as shown in [Getting the snapshots](#getting-the-snapshots).
+
+```xml
+<dependency>
+    <groupId>io.primelogiclab.mailroom</groupId>
+    <artifactId>mailroom-smtp</artifactId>   <!-- or mailroom-smtp-java8 -->
+    <version>0.1.0-SNAPSHOT</version>
+</dependency>
+```
+
+### 2. Know your server
+
+- **Host and security.** `STARTTLS` on port 587 is the default; SMTPS (TLS from the first byte) uses 465. Plain SMTP,
+  usually on port 25, is for a relay on a trusted network or a local capture server such as Mailpit.
+- **A login**, if the server asks for one: a username and a password. Keep the password out of your code and config
+  files, for example in an environment variable such as `SMTP_PASSWORD`.
+- **A sender the server accepts.** Many relays only send from their own domains.
+
+### 3. Send an email
+
+The same code works on both sets; it's written in Java 8 syntax.
+
+```java
+import io.primelogiclab.mailroom.Email;
+import io.primelogiclab.mailroom.Mailroom;
+import io.primelogiclab.mailroom.Secret;
+import io.primelogiclab.mailroom.SendResult;
+import io.primelogiclab.mailroom.smtp.SmtpSecurity;
+import io.primelogiclab.mailroom.smtp.SmtpTransport;
+
+SmtpTransport smtp = SmtpTransport.builder()
+        .host("smtp.example.com")
+        .security(SmtpSecurity.STARTTLS)            // the default; port 587 unless you set one
+        .username("apps@example.com")
+        .password(Secret.env("SMTP_PASSWORD"))      // read for each send, never logged
+        .build();
+
+try (Mailroom mailroom = Mailroom.builder()
+        .defaultFrom("Example App <no-reply@example.com>")
+        .transport(smtp)                            // named "smtp"
+        .build()) {
+    Email email = Email.builder()
+            .to("someone@example.com")
+            .subject("Welcome")
+            .text("Thanks for signing up.")
+            .build();
+    SendResult result = mailroom.send(email);
+    String messageId = result.providerMessageId().orElse(null);   // the Message-ID the transport wrote
+}
+```
+
+`send` blocks until the server takes the email. If it doesn't, `send` throws
+`io.primelogiclab.mailroom.SendFailedException` (unchecked), whose `kind()` is a `FailureKind` (same package) that
+says what went wrong and whether retrying makes sense; see [Errors and limits](#errors-and-limits). Closing the
+mailroom closes the transport. Failed sends are also logged through `java.util.logging`, on the logger
+`io.primelogiclab.mailroom`.
+
+### Or configure it with properties
+
+The transport registers itself for `type=smtp`, so `Mailroom.fromProperties` finds it on the classpath.
+
+```properties
+# mailroom.properties
+default-from=Example App <no-reply@example.com>
+transports.smtp.type=smtp
+transports.smtp.host=smtp.example.com
+transports.smtp.username=apps@example.com
+```
+
+```java
+import io.primelogiclab.mailroom.Email;
+import io.primelogiclab.mailroom.Mailroom;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Properties;
+
+// in a method that throws IOException; the file is read from the working directory
+Properties file = new Properties();
+try (Reader in = new InputStreamReader(new FileInputStream("mailroom.properties"), StandardCharsets.UTF_8)) {
+    file.load(in);
+}
+Map<String, String> properties = new HashMap<String, String>();
+for (String name : file.stringPropertyNames()) {
+    properties.put(name, file.getProperty(name));
+}
+String password = System.getenv("SMTP_PASSWORD");   // the password stays out of the file
+if (password != null) {
+    properties.put("transports.smtp.password", password);
+}
+
+try (Mailroom mailroom = Mailroom.fromProperties(properties)) {
+    Email email = Email.builder().to("someone@example.com").subject("Welcome").text("Thanks for signing up.").build();
+    mailroom.send(email);
+}
+```
+
+`fromProperties` checks the configuration at once: a missing `host`, a username without a password, or a property
+name it doesn't know throws `io.primelogiclab.mailroom.InvalidConfigException` listing every problem. To read the file
+from the classpath, such as `src/main/resources`, open it with `getClass().getResourceAsStream("/mailroom.properties")`
+instead.
+
+| Key under `transports.<name>.` | Default | Meaning |
+| --- | --- | --- |
+| `type` | | `smtp` |
+| `host` | required | The SMTP server's host name or IP address |
+| `port` | by `security` | 587 for `starttls`, 465 for `smtps`, 25 for `none` |
+| `security` | `starttls` | `starttls`, `smtps` or `none`; see [Security](#security) |
+| `username` | none | The login name; needs `password` |
+| `password` | none | The login password; needs `username` |
+| `connect-timeout` | `10s` | How long to wait for the connection |
+| `read-timeout` | `30s` | How long to wait for each of the server's replies, and for each write |
+
+An attempt's deadline, when it has one, shortens both timeouts. The mailroom-wide keys, such as `routing.default` for
+several transports, are in [mailroom's README](https://github.com/primelogiclabio/mailroom#using-it).
+
+## What it sends
+
+Each send opens its own connection and sends one MIME message:
+
+- **Body:** a text or an HTML part, or both as `multipart/alternative`. Inline images sit with the HTML part in
+  `multipart/related`, under their `Content-ID`, so `<img src="cid:logo">` finds them:
+  `alternative(text, related(html, images))`.
+- **Attachments:** `multipart/mixed` around the body, one part each.
+- **Encoding:** text in UTF-8; attachments and inline images in base64, so their bytes arrive exactly. Non-ASCII
+  subjects, display names and header values are RFC 2047 encoded, and non-ASCII filenames RFC 2231.
+- **Headers:** From, Reply-To, To, Cc, Subject, Date and Message-ID; then the email's own headers; then its tags, as
+  `X-Mailroom-Tags: a, b`, and its metadata, as `X-Mailroom-Metadata: {"key":"value"}`, a compact JSON object with
+  non-ASCII escaped.
+- **Envelope:** the from address is the envelope sender (`MAIL FROM`); To, Cc and Bcc are the envelope recipients
+  (`RCPT TO`). Bcc never appears in a header.
+
+The transport writes its own `Message-ID`, such as `<3f2a…9c1d.mihq2x8o@example.com>`: 128 random bits, the time,
+and the from address's domain, so it shows no host name. The send result's message id is that header value, angle
+brackets included, so a reply's `In-Reply-To` can be matched to it.
+
+## Security
+
+| `security` | What happens | Port |
+| --- | --- | --- |
+| `starttls` (default) | Plain SMTP that must switch to TLS with `STARTTLS` before the login or the message; a server that doesn't offer it fails the send as `UNAVAILABLE` | 587 |
+| `smtps` | TLS from the first byte | 465 |
+| `none` | No encryption. A username and password are refused unless the host is `localhost`, `127.0.0.1` or `::1` | 25 |
+
+With TLS, the server's certificate must chain to the JVM's trust store and name the host you connect to; neither
+check can be turned off. For a relay with a certificate from a private CA, add the CA to the trust store the JVM
+uses (`javax.net.ssl.trustStore`).
+
+Logging: Angus Mail logs the SMTP conversation through `java.util.logging`, at `FINE` and `FINEST`, addresses and
+message content included. So that a debug level set for everything doesn't show it, the transport pins the
+`org.eclipse.angus.mail` and `jakarta.mail` loggers to `INFO` while their level is inherited. A level you set on them
+yourself is kept; at `FINE` or below, one warning on `io.primelogiclab.mailroom.smtp` says what it costs. Even then,
+the login is never logged.
+
+## Errors and limits
+
+Before sending, the transport's precheck rejects an email it can't send, so the router can try another transport
+instead:
+
+- no from address;
+- no text or HTML body, such as an email whose content comes from another provider's template;
+- inline images without an HTML body to show them;
+- metadata whose `X-Mailroom-Metadata` header would be longer than one line (998 characters).
+
+Size and recipient limits are the server's own.
+
+When a send fails, `SendFailedException.kind()` says what happened, and `statusCode()` holds the server's last SMTP
+reply code when there was one. The server's reply text, which can repeat addresses, is never kept. For now failures
+are sorted by when they happen; mapping each reply code (4xx, 5xx, rate limits) comes next.
+
+| What happened | `kind()` | What mailroom does |
+| --- | --- | --- |
+| The server refused the login (535) or the password can't be read | `AUTHENTICATION` | Fails over |
+| No connection: refused, unknown host, timed out, TLS failed, no `STARTTLS` | `UNAVAILABLE` | Retries once, then fails over |
+| A failure once connected, such as a refused recipient or a lost connection | `UNKNOWN_OUTCOME` | Stops: the email may have gone out |
 
 ## Modules
 
@@ -69,12 +255,19 @@ one JDK, pass its version, which skips the other set's tests:
 Tests both sets share live in `shared-tests/java`; tests of one set's implementation stay in its module. CI runs the
 Java 8 set's tests on JDK 8 and the Java 21 set's on JDK 21 and 25.
 
+The tests send to a fake SMTP server on loopback (`FakeSmtpServer`), which speaks plain SMTP, `STARTTLS` and SMTPS
+with a login, and pass mailroom's TCK contracts (mapping, redaction, precheck) through it. Its certificates are made
+at test time by the running JDK's `keytool`, so no key is kept in the repository.
+
 ## Compatibility
 
 | mailroom-smtp | Runs on | Built with |
 | --- | --- | --- |
 | 0.1.x | Java 21, 25 | Maven 3.9+, JDK 21+ and a JDK 8 toolchain, [mailroom-parent](https://github.com/primelogiclabio/mailroom-parent) 0.3.0, mailroom 0.1.x, Jakarta Mail API 2.1.5, Angus Mail 2.0.5 |
 | 0.1.x, `-java8` set | Java 8 | The same |
+
+On Java 21 to 23, Angus Mail holds a lock while it talks to the server, so a send on a virtual thread (such as
+mailroom's `sendAsync` default there) keeps its carrier thread busy until it finishes; from Java 24 it doesn't.
 
 ## License
 
