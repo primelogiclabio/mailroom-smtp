@@ -30,6 +30,8 @@ import java.util.Set;
  *   <tr><td>{@code password}</td><td>none</td><td>the login password; a secret</td></tr>
  *   <tr><td>{@code connect-timeout}</td><td>{@code 10s}</td><td>how long to wait for the connection</td></tr>
  *   <tr><td>{@code read-timeout}</td><td>{@code 30s}</td><td>how long to wait for each reply and write</td></tr>
+ *   <tr><td>{@code messages-per-connection}</td><td>{@code 100}</td><td>how many messages a batch sends over one
+ *       connection</td></tr>
  * </table>
  *
  * @since 0.1.0
@@ -50,9 +52,12 @@ public final class SmtpTransportProvider implements TransportProvider {
             .description("How long to wait for the connection");
     static final ConfigKey READ_TIMEOUT = ConfigKey.of("read-timeout").withDefault("30s")
             .description("How long to wait for each of the server's replies and each write");
+    static final ConfigKey MESSAGES_PER_CONNECTION = ConfigKey.of("messages-per-connection").withDefault("100")
+            .description("How many messages a batch sends over one connection before opening a new one");
 
     private static final Set<ConfigKey> KEYS = Collections.unmodifiableSequencedSet(new LinkedHashSet<>(
-            List.of(HOST, PORT, SECURITY, USERNAME, PASSWORD, CONNECT_TIMEOUT, READ_TIMEOUT)));
+            List.of(HOST, PORT, SECURITY, USERNAME, PASSWORD, CONNECT_TIMEOUT, READ_TIMEOUT,
+                    MESSAGES_PER_CONNECTION)));
 
     /**
      * Creates the provider; {@link java.util.ServiceLoader} calls this.
@@ -75,7 +80,7 @@ public final class SmtpTransportProvider implements TransportProvider {
 
     /**
      * Returns {@code host}, {@code port}, {@code security}, {@code username}, {@code password},
-     * {@code connect-timeout} and {@code read-timeout}.
+     * {@code connect-timeout}, {@code read-timeout} and {@code messages-per-connection}.
      *
      * @return the keys
      * @since 0.1.0
@@ -144,6 +149,13 @@ public final class SmtpTransportProvider implements TransportProvider {
             builder.readTimeout(timeout(config, READ_TIMEOUT));
         } catch (InvalidConfigException e) {
             problems.addAll(e.problems());
+        }
+        try {
+            builder.messagesPerConnection(config.integer(MESSAGES_PER_CONNECTION.name()).getAsInt());
+        } catch (InvalidConfigException e) {
+            problems.addAll(e.problems());
+        } catch (IllegalArgumentException e) {
+            problems.add(prefix + "'messages-per-connection' must be at least 1");
         }
         if (!problems.isEmpty()) {
             throw new InvalidConfigException(problems);

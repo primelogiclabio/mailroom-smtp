@@ -130,6 +130,7 @@ instead.
 | `password` | none | The login password; needs `username` |
 | `connect-timeout` | `10s` | How long to wait for the connection |
 | `read-timeout` | `30s` | How long to wait for each of the server's replies, and for each write |
+| `messages-per-connection` | `100` | How many messages a batch sends over one connection; see [Batches](#batches) |
 
 An attempt's deadline, when it has one, shortens both timeouts. The mailroom-wide keys, such as `routing.default` for
 several transports, are in [mailroom's README](https://github.com/primelogiclabio/mailroom#using-it).
@@ -153,6 +154,16 @@ Each send opens its own connection and sends one MIME message:
 The transport writes its own `Message-ID`, such as `<3f2a…9c1d.mihq2x8o@example.com>`: 128 random bits, the time,
 and the from address's domain, so it shows no host name. The send result's message id is that header value, angle
 brackets included, so a reply's `In-Reply-To` can be matched to it.
+
+### Batches
+
+`SmtpTransport.sendBatch(emails, context)` sends a list over one connection, with one login, and returns one result
+per email, in order. An email the precheck rejects fails on its own without touching the connection. After a failed
+email the connection is closed and the next email gets a new one; the failed email isn't sent again, since it may
+have gone out. After `messages-per-connection` messages (100 by default) the transport quits and opens a new
+connection, because servers limit messages per connection. If the connection can't be opened or the login is
+refused, every remaining email fails the same way, without further attempts. `Mailroom` has no batch method yet, so
+call the transport directly for now.
 
 ## Security
 

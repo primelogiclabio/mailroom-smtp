@@ -9,6 +9,8 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import javax.net.ssl.SSLException;
+import org.eclipse.angus.mail.smtp.SMTPAddressFailedException;
+import org.eclipse.angus.mail.smtp.SMTPSendFailedException;
 import org.eclipse.angus.mail.smtp.SMTPTransport;
 
 /**
@@ -26,7 +28,7 @@ final class SmtpFailures {
 
     /** A failure while connecting, switching to TLS or logging in. */
     static SendFailedException connecting(MessagingException e, Transport transport, String where) {
-        int reply = replyCode(transport);
+        int reply = replyCode(e, transport);
         if (e instanceof AuthenticationFailedException) {
             return withReply(SendFailedException.builder(FailureKind.AUTHENTICATION,
                     "the SMTP server at " + where + " refused the login"), reply).build();
@@ -38,12 +40,24 @@ final class SmtpFailures {
     /** A failure once connected: until SMTP-2 reads the reply codes, it may have been sent. */
     static SendFailedException sending(MessagingException e, Transport transport) {
         return withReply(SendFailedException.builder(FailureKind.UNKNOWN_OUTCOME,
-                "the SMTP conversation failed after connecting (" + reason(e) + ")"), replyCode(transport)).build();
+                "the SMTP conversation failed after connecting (" + reason(e) + ")"), replyCode(e, transport)).build();
     }
 
-    /** The last reply code the server sent, or -1. */
-    static int replyCode(Transport transport) {
-        return transport instanceof SMTPTransport ? ((SMTPTransport) transport).getLastReturnCode() : -1;
+    /**
+     * The reply code the failure was about: the one Angus Mail's exception carries, else the server's last reply if
+     * it was a 4xx or 5xx (after a refused recipient Angus sends {@code RSET}, so the last reply is a 250), else -1.
+     */
+    static int replyCode(MessagingException e, Transport transport) {
+        for (Throwable cause = e; cause != null; cause = next(cause)) {
+            if (cause instanceof SMTPSendFailedException) {
+                return ((SMTPSendFailedException) cause).getReturnCode();
+            }
+            if (cause instanceof SMTPAddressFailedException) {
+                return ((SMTPAddressFailedException) cause).getReturnCode();
+            }
+        }
+        int last = transport instanceof SMTPTransport ? ((SMTPTransport) transport).getLastReturnCode() : -1;
+        return last >= 400 && last <= 599 ? last : -1;
     }
 
     private static SendFailedException.Builder withReply(SendFailedException.Builder failure, int reply) {

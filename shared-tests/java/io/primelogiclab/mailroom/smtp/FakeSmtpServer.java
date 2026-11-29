@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -23,7 +24,8 @@ import javax.net.ssl.SSLSocket;
 /**
  * An SMTP server on loopback for tests: plain, STARTTLS or SMTPS with {@link TestTls}'s certificate, optional
  * {@code AUTH PLAIN} and {@code AUTH LOGIN}, and every accepted message recorded with its envelope and raw bytes. It
- * can stall (accept the connection and never greet) and take a fixed reply for any command.
+ * can stall (accept the connection and never greet), take a fixed reply for any command, refuse chosen recipients,
+ * and drop a connection after a number of messages.
  */
 final class FakeSmtpServer implements AutoCloseable {
 
@@ -46,9 +48,12 @@ final class FakeSmtpServer implements AutoCloseable {
         final boolean tls;
         final String user;
         final List<String> commands;
+        /** Which connection carried it: 1 for the server's first, and so on. */
+        final int connection;
 
         Received(String envelopeFrom, List<String> recipients, byte[] data, boolean tls, String user,
-                List<String> commands) {
+                List<String> commands, int connection) {
+            this.connection = connection;
             this.envelopeFrom = envelopeFrom;
             this.recipients = Collections.unmodifiableList(new ArrayList<String>(recipients));
             this.data = data;
@@ -68,11 +73,13 @@ final class FakeSmtpServer implements AutoCloseable {
     private final List<Socket> sockets = new CopyOnWriteArrayList<Socket>();
     private final List<Received> received = new CopyOnWriteArrayList<Received>();
     private final Map<String, String> replies = new ConcurrentHashMap<String, String>();
+    private final Set<String> rejected = ConcurrentHashMap.<String>newKeySet();
     private final AtomicInteger connections = new AtomicInteger();
     private final AtomicInteger queued = new AtomicInteger();
     private volatile String user;
     private volatile String password;
     private volatile boolean stall;
+    private volatile int closeAfter;
 
     private FakeSmtpServer(Mode mode, TestTls tls) throws IOException {
         this.mode = mode;
@@ -127,6 +134,21 @@ final class FakeSmtpServer implements AutoCloseable {
         return this;
     }
 
+    /** Answers {@code RCPT} to this address with {@code 550 5.1.1}. */
+    FakeSmtpServer rejectRecipient(String address) {
+        rejected.add(address.toLowerCase(Locale.ROOT));
+        return this;
+    }
+
+    /**
+     * After this many messages on one connection, answers the next {@code MAIL} with {@code 421 4.7.0} and closes
+     * the connection; 0 for never.
+     */
+    FakeSmtpServer closeAfter(int messages) {
+        this.closeAfter = messages;
+        return this;
+    }
+
     List<Received> received() {
         return received;
     }
@@ -162,13 +184,13 @@ final class FakeSmtpServer implements AutoCloseable {
             } catch (IOException e) {
                 return;
             }
-            connections.incrementAndGet();
+            final int number = connections.incrementAndGet();
             sockets.add(socket);
             Thread handler = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        serve(socket);
+                        serve(socket, number);
                     } catch (IOException e) {
                         // the client went away or the handshake failed
                     } finally {
@@ -182,7 +204,7 @@ final class FakeSmtpServer implements AutoCloseable {
         }
     }
 
-    private void serve(Socket socket) throws IOException {
+    private void serve(Socket socket, int number) throws IOException {
         if (stall) {
             InputStream in = socket.getInputStream();
             while (in.read() >= 0) {
@@ -190,7 +212,7 @@ final class FakeSmtpServer implements AutoCloseable {
             }
             return;
         }
-        Session session = new Session(socket, mode == Mode.SMTPS);
+        Session session = new Session(socket, mode == Mode.SMTPS, number);
         session.send("220 fake.test ESMTP ready");
         for (String line; (line = session.readLine()) != null; ) {
             String verb = verb(line);
@@ -212,6 +234,10 @@ final class FakeSmtpServer implements AutoCloseable {
             } else if (verb.equals("AUTH")) {
                 session.auth(line);
             } else if (verb.equals("MAIL")) {
+                if (closeAfter > 0 && session.messages >= closeAfter) {
+                    session.send("421 4.7.0 too many messages on this connection, closing");
+                    return;
+                }
                 session.mail(line);
             } else if (verb.equals("RCPT")) {
                 session.rcpt(line);
@@ -258,14 +284,17 @@ final class FakeSmtpServer implements AutoCloseable {
         private InputStream in;
         private OutputStream out;
         private boolean tls;
+        private final int number;
+        int messages;
         private String loggedIn;
         private String from;
         private final List<String> recipients = new ArrayList<String>();
         final List<String> commands = new ArrayList<String>();
 
-        Session(Socket socket, boolean tls) throws IOException {
+        Session(Socket socket, boolean tls, int number) throws IOException {
             use(socket);
             this.tls = tls;
+            this.number = number;
         }
 
         private void use(Socket socket) throws IOException {
@@ -389,7 +418,12 @@ final class FakeSmtpServer implements AutoCloseable {
                 send("503 5.5.1 MAIL first");
                 return;
             }
-            recipients.add(path(line));
+            String recipient = path(line);
+            if (rejected.contains(recipient.toLowerCase(Locale.ROOT))) {
+                send("550 5.1.1 no such user here");
+                return;
+            }
+            recipients.add(recipient);
             send("250 2.1.5 OK");
         }
 
@@ -402,7 +436,9 @@ final class FakeSmtpServer implements AutoCloseable {
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             for (byte[] line; (line = readLineBytes()) != null; ) {
                 if (line.length == 1 && line[0] == '.') {
-                    received.add(new Received(from, recipients, data.toByteArray(), tls, loggedIn, commands));
+                    received.add(new Received(from, recipients, data.toByteArray(), tls, loggedIn, commands,
+                            number));
+                    messages++;
                     send("250 2.0.0 OK queued as FAKE" + queued.incrementAndGet());
                     reset();
                     return;

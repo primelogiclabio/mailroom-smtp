@@ -53,7 +53,7 @@ class SmtpTransportProviderTest {
             names.add(key.name());
         }
         assertThat(names).containsExactly("host", "port", "security", "username", "password", "connect-timeout",
-                "read-timeout");
+                "read-timeout", "messages-per-connection");
         assertThat(SmtpTransportProvider.HOST.isRequired()).isTrue();
         assertThat(SmtpTransportProvider.PASSWORD.isSecret()).isTrue();
         assertThat(SmtpTransportProvider.USERNAME.isSecret()).isFalse();
@@ -61,6 +61,7 @@ class SmtpTransportProviderTest {
         assertThat(SmtpTransportProvider.SECURITY.defaultValue()).hasValue("starttls");
         assertThat(SmtpTransportProvider.CONNECT_TIMEOUT.defaultValue()).hasValue("10s");
         assertThat(SmtpTransportProvider.READ_TIMEOUT.defaultValue()).hasValue("30s");
+        assertThat(SmtpTransportProvider.MESSAGES_PER_CONNECTION.defaultValue()).hasValue("100");
     }
 
     @Test
@@ -106,17 +107,20 @@ class SmtpTransportProviderTest {
     @Test
     void listsEveryBadValue() {
         assertProblems(properties("host", "smtp example.com", "port", "70000", "security", "tls",
-                "connect-timeout", "0s", "read-timeout", "0ms"),
+                "connect-timeout", "0s", "read-timeout", "0ms", "messages-per-connection", "0"),
                 "transport 'relay': 'host' must not hold a space",
                 "transport 'relay': 'port' must be from 1 to 65535",
                 "transport 'relay': 'security' must be starttls, smtps or none",
                 "transport 'relay': 'connect-timeout' must be from 1ms to 2147483647ms",
-                "transport 'relay': 'read-timeout' must be from 1ms to 2147483647ms");
+                "transport 'relay': 'read-timeout' must be from 1ms to 2147483647ms",
+                "transport 'relay': 'messages-per-connection' must be at least 1");
     }
 
     @Test
     void aPortMustBeANumber() {
         assertProblems(properties("host", "h", "port", "smtp"), "transport 'relay': 'port' must be a whole number");
+        assertProblems(properties("host", "h", "messages-per-connection", "many"),
+                "transport 'relay': 'messages-per-connection' must be a whole number");
     }
 
     @Test

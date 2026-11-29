@@ -7,6 +7,12 @@ All notable changes to mailroom-smtp are listed here. The format follows
 
 ### Added
 
+- `SmtpTransport.sendBatch` sends a list over one connection with one login, instead of one connection per email.
+  A precheck-rejected email fails without touching the connection; after a failed email, or every
+  `messages-per-connection` messages (new key and builder setting, default 100), the next email gets a new
+  connection; a connection or login that fails fails every remaining email without further attempts. A failure's
+  status code now comes from Angus Mail's exception (such as 550 for a refused recipient) rather than the last reply,
+  which is `RSET`'s 250 after a refused recipient.
 - The SMTP transport (SMTP-1): `SmtpTransport` and its builder, and `SmtpTransportProvider` for `type: smtp` with the
   keys `host`, `port`, `security` (`starttls` by default, `smtps` or `none`), `username`, `password` (a secret),
   `connect-timeout` and `read-timeout`. One connection per send; required `STARTTLS` or SMTPS with the certificate and
