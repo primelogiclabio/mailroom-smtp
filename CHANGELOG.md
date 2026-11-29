@@ -5,6 +5,18 @@ All notable changes to mailroom-smtp are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Each SMTP reply now maps to its failure kind (SMTP-2): a refused login (535, 534, 538, any 5xx to `AUTH`) or 530 is
+  `AUTHENTICATION`; a 4xx is `RATE_LIMITED` when its enhanced code is 4.7.28 or its text speaks of a rate limit,
+  otherwise `UNAVAILABLE`; a 5xx about the email itself (552, x.3.4, x.2.3, x.6.x, x.1.3, 501 to `MAIL` or `RCPT`)
+  is `INVALID_MESSAGE`, and any other 5xx, an unknown recipient included, is `REJECTED`, so mailroom fails over.
+  Without a reply, a failure before the end-of-data dot is `UNAVAILABLE` and one after it `UNKNOWN_OUTCOME`.
+  `providerCode()` holds the enhanced status code, such as `5.1.1`. The reply that caused a failure is kept even
+  when Angus Mail's `RSET` afterwards fails, so a 421 that closes the connection is still reported as 421. Angus
+  Mail now logs the transport's conversation under `io.primelogiclab.mailroom.smtp.internal` (not API), which is
+  pinned to `INFO` like Angus Mail's own loggers. Passes the TCK's `FailureContract` too.
+
 ## [0.1.0] - 2026-11-29
 
 ### Added

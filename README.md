@@ -6,9 +6,9 @@ mailroom app can use SMTP next to its other providers, with routing and failover
 API with [Eclipse Angus Mail](https://eclipse-ee4j.github.io/angus-mail/) as the implementation.
 
 > **Status:** 0.1.0 is released. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
-> or plain SMTP, with a login, and sends batches over one connection. Failures are only sorted by phase so far: a
-> refused recipient or a 5xx is `UNKNOWN_OUTCOME`, so mailroom stops instead of failing over. Mapping each SMTP
-> reply code comes in 0.2.0. Snapshots of the next version are published from `main`.
+> or plain SMTP, with a login, and sends batches over one connection. On `main` (0.2.0-SNAPSHOT) each SMTP reply
+> maps to its failure kind; in 0.1.0 failures are only sorted by phase (a refused recipient or a 5xx is
+> `UNKNOWN_OUTCOME`). Snapshots of the next version are published from `main`.
 
 ## Quick start
 
@@ -179,10 +179,11 @@ check can be turned off. For a relay with a certificate from a private CA, add t
 uses (`javax.net.ssl.trustStore`).
 
 Logging: Angus Mail logs the SMTP conversation through `java.util.logging`, at `FINE` and `FINEST`, addresses and
-message content included. So that a debug level set for everything doesn't show it, the transport pins the
-`org.eclipse.angus.mail` and `jakarta.mail` loggers to `INFO` while their level is inherited. A level you set on them
-yourself is kept; at `FINE` or below, one warning on `io.primelogiclab.mailroom.smtp` says what it costs. Even then,
-the login is never logged.
+message content included. It logs the transport's own conversation under `io.primelogiclab.mailroom.smtp.internal`.
+So that a debug level set for everything doesn't show it, the transport pins the `org.eclipse.angus.mail`,
+`jakarta.mail` and `io.primelogiclab.mailroom.smtp.internal` loggers to `INFO` while their level is inherited. A level
+you set on them yourself is kept; at `FINE` or below, one warning on `io.primelogiclab.mailroom.smtp` says what it
+costs. Even then, the login is never logged.
 
 ## Errors and limits
 
@@ -196,15 +197,24 @@ instead:
 
 Size and recipient limits are the server's own.
 
-When a send fails, `SendFailedException.kind()` says what happened, and `statusCode()` holds the server's last SMTP
-reply code when there was one. The server's reply text, which can repeat addresses, is never kept. For now failures
-are sorted by when they happen; mapping each reply code (4xx, 5xx, rate limits) comes in 0.2.0.
+When a send fails, `SendFailedException.kind()` says what happened. `statusCode()` holds the server's reply code and
+`providerCode()` its enhanced status code, such as `5.1.1`, when there was a reply. The server's reply text, which
+can repeat addresses, is read for the enhanced code and signs of a rate limit, then dropped; it is never kept. SMTP
+has no `Retry-After`, so a rate limit has no wait.
 
-| What happened | `kind()` | What mailroom does |
+| The server answers | `kind()` | What mailroom does |
 | --- | --- | --- |
-| The server refused the login (535) or the password can't be read | `AUTHENTICATION` | Fails over |
-| No connection: refused, unknown host, timed out, TLS failed, no `STARTTLS` | `UNAVAILABLE` | Retries once, then fails over |
-| A failure once connected, such as a refused recipient or a lost connection | `UNKNOWN_OUTCOME` | Stops: the email may have gone out |
+| 535, 534, 538 or another 5xx to the login; 530 (a login is required); or the password can't be read | `AUTHENTICATION` | Fails over |
+| A 4xx with enhanced code 4.7.28, or whose text speaks of a rate limit, throttling, too many messages or connections, or a sending limit | `RATE_LIMITED` | Fails over |
+| Any other 4xx, such as 421 or 451, and 454 to the login | `UNAVAILABLE` | Retries once, then fails over |
+| A 5xx about the email itself: 552, x.3.4 or x.2.3 (too big), x.6.x (content), x.1.3 or 501 to `MAIL` or `RCPT` (a malformed address) | `INVALID_MESSAGE` | Stops |
+| Any other 5xx, such as an unknown recipient (5.1.1), a refused sender or relay, or spam (5.7.x) | `REJECTED` | Fails over |
+| Nothing, before the end-of-data dot: refused, unknown host, timed out, TLS failed, no `STARTTLS`, connection lost | `UNAVAILABLE` | Retries once, then fails over |
+| Nothing, after the dot: the connection was lost or timed out waiting for the server's 250 | `UNKNOWN_OUTCOME` | Stops: the email may have gone out |
+
+A server drops a message whose end-of-data dot never came, so a loss before the dot is safe to retry. A message
+small enough to fit in the connection's buffer may have its dot sent before the loss shows; then the outcome is
+unknown.
 
 ## Modules
 

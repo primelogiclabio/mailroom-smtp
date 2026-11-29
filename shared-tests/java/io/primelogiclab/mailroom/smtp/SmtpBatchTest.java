@@ -129,7 +129,9 @@ class SmtpBatchTest {
 
         assertThat(results.get(0).succeeded()).isTrue();
         SendFailedException refused = failure(results.get(1));
+        assertThat(refused.kind()).isEqualTo(FailureKind.REJECTED);
         assertThat(refused.statusCode().getAsInt()).isEqualTo(550);
+        assertThat(refused.providerCode()).hasValue("5.1.1");
         assertThat(refused.getMessage()).doesNotContain("bounce@example.com");
         assertThat(results.get(2).succeeded()).isTrue();
         assertThat(connections(server.received())).containsExactly(1, 2);
@@ -156,8 +158,9 @@ class SmtpBatchTest {
 
         assertThat(results.get(0).succeeded()).isTrue();
         assertThat(results.get(1).succeeded()).isTrue();
-        // The server's 421 is lost: Angus Mail answers it with RSET, which fails on the closed connection.
-        assertThat(results.get(2).succeeded()).isFalse();
+        // Angus Mail answers the 421 with RSET, which fails on the closed connection; the 421 is still the failure.
+        assertThat(failure(results.get(2)).kind()).isEqualTo(FailureKind.RATE_LIMITED);
+        assertThat(failure(results.get(2)).statusCode().getAsInt()).isEqualTo(421);
         assertThat(results.get(3).succeeded()).isTrue();
         assertThat(results.get(4).succeeded()).isTrue();
         assertThat(connections(server.received())).containsExactly(1, 1, 2, 2);

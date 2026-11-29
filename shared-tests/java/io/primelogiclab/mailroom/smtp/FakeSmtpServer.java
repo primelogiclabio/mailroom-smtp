@@ -24,8 +24,9 @@ import javax.net.ssl.SSLSocket;
 /**
  * An SMTP server on loopback for tests: plain, STARTTLS or SMTPS with {@link TestTls}'s certificate, optional
  * {@code AUTH PLAIN} and {@code AUTH LOGIN}, and every accepted message recorded with its envelope and raw bytes. It
- * can stall (accept the connection and never greet), take a fixed reply for any command, refuse chosen recipients,
- * and drop a connection after a number of messages.
+ * can stall (accept the connection and never greet), take a fixed reply for any command (and for the greeting and
+ * the end of data), refuse chosen recipients, drop a connection after a number of messages, and drop or stall in
+ * the middle of DATA or after its end.
  */
 final class FakeSmtpServer implements AutoCloseable {
 
@@ -80,6 +81,12 @@ final class FakeSmtpServer implements AutoCloseable {
     private volatile String password;
     private volatile boolean stall;
     private volatile int closeAfter;
+    private volatile DataFault dataFault = DataFault.NONE;
+
+    /** What goes wrong with DATA. */
+    private enum DataFault {
+        NONE, DROP_DURING, DROP_AFTER, STALL_AFTER
+    }
 
     private FakeSmtpServer(Mode mode, TestTls tls) throws IOException {
         this.mode = mode;
@@ -128,7 +135,11 @@ final class FakeSmtpServer implements AutoCloseable {
         return this;
     }
 
-    /** Answers every {@code verb} command (such as {@code RCPT}) with {@code reply} instead of the usual one. */
+    /**
+     * Answers every {@code verb} command (such as {@code RCPT}) with {@code reply} instead of the usual one; the verb
+     * {@code GREETING} replaces the greeting (a failing one is followed by a close), and {@code .} the reply to the end
+     * of data (a failing one means the message wasn't taken).
+     */
     FakeSmtpServer reply(String verb, String reply) {
         replies.put(verb.toUpperCase(Locale.ROOT), reply);
         return this;
@@ -146,6 +157,34 @@ final class FakeSmtpServer implements AutoCloseable {
      */
     FakeSmtpServer closeAfter(int messages) {
         this.closeAfter = messages;
+        return this;
+    }
+
+    /** Closes the connection after the first line of the message body. */
+    FakeSmtpServer dropDuringData() {
+        this.dataFault = DataFault.DROP_DURING;
+        return this;
+    }
+
+    /** Takes the end-of-data dot, records the message, then closes without a reply. */
+    FakeSmtpServer dropAfterData() {
+        this.dataFault = DataFault.DROP_AFTER;
+        return this;
+    }
+
+    /** Takes the end-of-data dot, records the message, and never replies. */
+    FakeSmtpServer stallAfterData() {
+        this.dataFault = DataFault.STALL_AFTER;
+        return this;
+    }
+
+    /** Back to normal: no fixed replies, refused recipients, limits, stalls or DATA faults; the login stays. */
+    FakeSmtpServer clearFaults() {
+        replies.clear();
+        rejected.clear();
+        closeAfter = 0;
+        stall = false;
+        dataFault = DataFault.NONE;
         return this;
     }
 
@@ -213,7 +252,11 @@ final class FakeSmtpServer implements AutoCloseable {
             return;
         }
         Session session = new Session(socket, mode == Mode.SMTPS, number);
-        session.send("220 fake.test ESMTP ready");
+        String greeting = replies.get("GREETING");
+        session.send(greeting != null ? greeting : "220 fake.test ESMTP ready");
+        if (greeting != null && !greeting.startsWith("2")) {
+            return;
+        }
         for (String line; (line = session.readLine()) != null; ) {
             String verb = verb(line);
             session.commands.add(verb);
@@ -436,12 +479,32 @@ final class FakeSmtpServer implements AutoCloseable {
             ByteArrayOutputStream data = new ByteArrayOutputStream();
             for (byte[] line; (line = readLineBytes()) != null; ) {
                 if (line.length == 1 && line[0] == '.') {
+                    String fixed = replies.get(".");
+                    if (fixed != null) {
+                        send(fixed);
+                        reset();
+                        return;
+                    }
                     received.add(new Received(from, recipients, data.toByteArray(), tls, loggedIn, commands,
                             number));
                     messages++;
+                    if (dataFault == DataFault.DROP_AFTER) {
+                        socket.close();
+                        throw new SocketException("dropped after the end of data");
+                    }
+                    if (dataFault == DataFault.STALL_AFTER) {
+                        while (in.read() >= 0) {
+                            // wait for the client to give up
+                        }
+                        throw new SocketException("the client gave up after the end of data");
+                    }
                     send("250 2.0.0 OK queued as FAKE" + queued.incrementAndGet());
                     reset();
                     return;
+                }
+                if (dataFault == DataFault.DROP_DURING) {
+                    socket.close();
+                    throw new SocketException("dropped during the message body");
                 }
                 int skip = line.length > 0 && line[0] == '.' ? 1 : 0;
                 data.write(line, skip, line.length - skip);
