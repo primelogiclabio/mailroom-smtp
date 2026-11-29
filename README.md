@@ -5,9 +5,10 @@ on-premises relay, a provider's SMTP service, or [Mailpit](https://mailpit.axlle
 mailroom app can use SMTP next to its other providers, with routing and failover. It is built on the Jakarta Mail 2.1
 API with [Eclipse Angus Mail](https://eclipse-ee4j.github.io/angus-mail/) as the implementation.
 
-> **Status:** early development. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
-> or plain SMTP, with a login. Failures are only sorted by phase so far: mapping each SMTP reply code comes next.
-> There is no release yet; snapshots are published from `main`.
+> **Status:** 0.1.0 is released. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
+> or plain SMTP, with a login, and sends batches over one connection. Failures are only sorted by phase so far: a
+> refused recipient or a 5xx is `UNKNOWN_OUTCOME`, so mailroom stops instead of failing over. Mapping each SMTP
+> reply code comes in 0.2.0. Snapshots of the next version are published from `main`.
 
 ## Quick start
 
@@ -15,13 +16,13 @@ API with [Eclipse Angus Mail](https://eclipse-ee4j.github.io/angus-mail/) as the
 
 Pick the set by the Java your app runs on: `mailroom-smtp` on Java 21 or newer, `mailroom-smtp-java8` on Java 8 to
 20. It brings `mailroom-core` of the same set, the Jakarta Mail API and Angus Mail with it. The artifacts come from
-`repo.primelogiclab.io`; add its repositories as shown in [Getting the snapshots](#getting-the-snapshots).
+`repo.primelogiclab.io`; add its repositories as shown in [Getting the artifacts](#getting-the-artifacts).
 
 ```xml
 <dependency>
     <groupId>io.primelogiclab.mailroom</groupId>
     <artifactId>mailroom-smtp</artifactId>   <!-- or mailroom-smtp-java8 -->
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
 </dependency>
 ```
 
@@ -197,7 +198,7 @@ Size and recipient limits are the server's own.
 
 When a send fails, `SendFailedException.kind()` says what happened, and `statusCode()` holds the server's last SMTP
 reply code when there was one. The server's reply text, which can repeat addresses, is never kept. For now failures
-are sorted by when they happen; mapping each reply code (4xx, 5xx, rate limits) comes next.
+are sorted by when they happen; mapping each reply code (4xx, 5xx, rate limits) comes in 0.2.0.
 
 | What happened | `kind()` | What mailroom does |
 | --- | --- | --- |
@@ -221,9 +222,10 @@ Both sets use the same Angus Mail line, 2.0.x, which runs on Java 8 (from 2.0.1)
 The transport uses the `jakarta.mail` packages. An older Java EE server that ships `javax.mail` keeps its own copy:
 the packages differ, so the two can sit side by side. A check on a real Java 8 app server is still to come.
 
-## Getting the snapshots
+## Getting the artifacts
 
-Artifacts are published to `https://repo.primelogiclab.io`, which can be read without signing in. Add:
+Artifacts are published to `https://repo.primelogiclab.io`, which can be read without signing in: releases to
+`releases`, and snapshots of `main` to `snapshots`. Add:
 
 ```xml
 <repositories>
@@ -241,7 +243,8 @@ Artifacts are published to `https://repo.primelogiclab.io`, which can be read wi
 </repositories>
 ```
 
-Coordinates: groupId `io.primelogiclab.mailroom`, artifactIds as above, version `0.1.0-SNAPSHOT`.
+Coordinates: groupId `io.primelogiclab.mailroom`, artifactIds as above, version `0.1.0`. Only the `releases`
+repository is needed for a release.
 
 ## Building
 
