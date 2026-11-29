@@ -7,6 +7,7 @@ import io.primelogiclab.mailroom.Secret;
 import io.primelogiclab.mailroom.SendFailedException;
 import io.primelogiclab.mailroom.SendResult;
 import io.primelogiclab.mailroom.spi.BatchItemResult;
+import io.primelogiclab.mailroom.smtp.internal.SmtpWire;
 import io.primelogiclab.mailroom.spi.Capability;
 import io.primelogiclab.mailroom.spi.MailTransport;
 import io.primelogiclab.mailroom.spi.Precheck;
@@ -15,6 +16,7 @@ import io.primelogiclab.mailroom.spi.TransportCapabilities;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.Transport;
+import jakarta.mail.URLName;
 import jakarta.mail.internet.InternetAddress;
 import java.io.UnsupportedEncodingException;
 import java.time.Duration;
@@ -53,9 +55,11 @@ import javax.net.ssl.SSLSocketFactory;
  * <p>The precheck asks for a from address, a text or HTML body (SMTP has no provider templates), an HTML body for
  * inline parts to sit beside, and metadata that fits on one header line. Size and recipient limits are the server's.
  *
- * <p>Failures, for now: a refused login is {@code AUTHENTICATION}, any other failure before the connection is up
- * (refused, unknown host, timed out, TLS, no {@code STARTTLS}) is {@code UNAVAILABLE}, and one after it is
- * {@code UNKNOWN_OUTCOME}; the server's reply code is kept. Mapping each reply code comes next.
+ * <p>Failures follow the server's reply: a refused login is {@code AUTHENTICATION}; a 4xx is {@code RATE_LIMITED}
+ * when it speaks of a rate limit, otherwise {@code UNAVAILABLE}; a 5xx about the email itself (too big, bad
+ * content, a malformed address) is {@code INVALID_MESSAGE}, any other 5xx {@code REJECTED}. Without a reply, a
+ * failure before the end-of-data dot is {@code UNAVAILABLE} and one after it {@code UNKNOWN_OUTCOME}. The reply
+ * code and enhanced status code are kept, never the reply text.
  *
  * <p>Thread-safe. {@link #close()} stops the thread that enforces write timeouts.
  *
@@ -425,7 +429,7 @@ public final class SmtpTransport implements MailTransport {
 
         final Session session;
         private final String secret;
-        private Transport transport;
+        private SmtpWire transport;
         int messages;
 
         Connection(Session session, String secret) {
@@ -439,17 +443,12 @@ public final class SmtpTransport implements MailTransport {
 
         /** Connects, switches to TLS and logs in. */
         void open() {
-            Transport opening;
-            try {
-                opening = session.getTransport(security.protocol());
-            } catch (MessagingException e) {
-                throw SendFailedException.builder(FailureKind.UNAVAILABLE,
-                        "Angus Mail has no " + security.protocol() + " provider").build();
-            }
+            SmtpWire opening = new SmtpWire(session, new URLName(security.protocol(), host, port, null, null, null),
+                    security == SmtpSecurity.SMTPS);
             try {
                 opening.connect(host, port, username, secret);
             } catch (MessagingException e) {
-                SendFailedException failure = SmtpFailures.connecting(e, opening, where());
+                SendFailedException failure = SmtpFailures.classify(e, opening, where());
                 closeQuietly(opening);
                 throw failure;
             }
@@ -467,10 +466,11 @@ public final class SmtpTransport implements MailTransport {
                         "a recipient can't be written as an SMTP address").build();
             }
             messages++;
+            transport.startMessage();
             try {
                 transport.sendMessage(message, envelope);
             } catch (MessagingException e) {
-                throw SmtpFailures.sending(e, transport);
+                throw SmtpFailures.classify(e, transport, where());
             }
             return SendResult.builder()
                     .transportName(name)

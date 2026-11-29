@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test;
 class AngusLoggingTest {
 
     private static final String[] NAMES = {AngusLogging.ANGUS, AngusLogging.JAKARTA, AngusLogging.SMTP,
-            AngusLogging.PROTOCOL};
+            AngusLogging.PROTOCOL, AngusLogging.WIRE, AngusLogging.WIRE_PROTOCOL};
 
     private final Logger[] loggers = new Logger[NAMES.length];
     private final Level[] levels = new Level[NAMES.length];
@@ -70,6 +70,7 @@ class AngusLoggingTest {
 
         assertThat(Logger.getLogger(AngusLogging.ANGUS).getLevel()).isEqualTo(Level.INFO);
         assertThat(Logger.getLogger(AngusLogging.JAKARTA).getLevel()).isEqualTo(Level.INFO);
+        assertThat(Logger.getLogger(AngusLogging.WIRE).getLevel()).isEqualTo(Level.INFO);
         assertThat(warnings()).isEmpty();
     }
 
@@ -116,13 +117,15 @@ class AngusLoggingTest {
         }
 
         for (LogRecord record : records()) {
-            assertThat(record.getLoggerName()).doesNotStartWith("org.eclipse.angus").doesNotStartWith("jakarta.mail");
+            assertThat(record.getLoggerName()).doesNotStartWith("org.eclipse.angus").doesNotStartWith("jakarta.mail")
+                    .doesNotStartWith(AngusLogging.WIRE);
         }
     }
 
     @Test
     void evenAtFinestTheLoginIsNeverLogged() {
         Logger.getLogger(AngusLogging.ANGUS).setLevel(Level.FINEST);
+        Logger.getLogger(AngusLogging.WIRE).setLevel(Level.FINEST);
 
         send();
 
