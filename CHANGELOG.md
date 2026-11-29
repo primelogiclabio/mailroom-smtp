@@ -5,6 +5,8 @@ All notable changes to mailroom-smtp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-11-29
+
 ### Added
 
 - `SmtpTransport.sendBatch` sends a list over one connection with one login, instead of one connection per email.
@@ -22,7 +24,8 @@ All notable changes to mailroom-smtp are listed here. The format follows
   headers, Bcc in the envelope only, and the transport's own `Message-ID` (on the from address's domain) as the
   result's message id. Angus Mail's and Jakarta Mail's loggers are pinned to `INFO` unless the app set them, so the
   SMTP conversation stays out of debug logs. Failures are sorted by phase for now: `AUTHENTICATION`, `UNAVAILABLE`
-  before the connection is up, `UNKNOWN_OUTCOME` after. Passes the TCK's `MappingContract` over STARTTLS, SMTPS and
+  before the connection is up, `UNKNOWN_OUTCOME` after, so a refused recipient or a 5xx stops mailroom instead of
+  failing over; each reply code is mapped in 0.2.0. Passes the TCK's `MappingContract` over STARTTLS, SMTPS and
   plain SMTP, `RedactionContract` and `PrecheckContract`, against a fake SMTP server in the shared tests.
 - Module skeleton on mailroom-parent 0.3.0 and mailroom 0.1.0-SNAPSHOT: `mailroom-smtp` (Java 21 set, tested on
   JDK 21 and 25) and `mailroom-smtp-java8` (Java 8 set, tested on JDK 8), each with its `Automatic-Module-Name`
@@ -31,4 +34,5 @@ All notable changes to mailroom-smtp are listed here. The format follows
   `smtps` providers on each set's JDKs.
 - CI and release workflows from mailroom-parent 0.3.0's templates; snapshots deploy from `main`.
 
-[Unreleased]: https://github.com/primelogiclabio/mailroom-smtp/commits/main
+[Unreleased]: https://github.com/primelogiclabio/mailroom-smtp/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/primelogiclabio/mailroom-smtp/tree/v0.1.0
