@@ -59,7 +59,7 @@
 
     <properties>
         <!-- The mailroom repo's modules: core and tck, in both sets. -->
-        <mailroom.version>0.2.0-SNAPSHOT</mailroom.version>
+        <mailroom.version>0.1.0</mailroom.version>
         <!-- Both sets: Angus Mail 2.0.x is the last line for Java 8 (2.0.1 fixed Java SE 8; 2.1 needs Java 11). -->
         <jakarta-mail-api.version>2.1.5</jakarta-mail-api.version>
         <angus-mail.version>2.0.5</angus-mail.version>

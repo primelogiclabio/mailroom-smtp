@@ -5,6 +5,8 @@ All notable changes to mailroom-smtp are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-29
+
 ### Added
 
 - Integration tests against Mailpit (SMTP-3): `MailpitTest` runs the TCK's `MappingContract` over STARTTLS (Mailpit's
@@ -53,5 +55,6 @@ All notable changes to mailroom-smtp are listed here. The format follows
   `smtps` providers on each set's JDKs.
 - CI and release workflows from mailroom-parent 0.3.0's templates; snapshots deploy from `main`.
 
-[Unreleased]: https://github.com/primelogiclabio/mailroom-smtp/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/primelogiclabio/mailroom-smtp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/primelogiclabio/mailroom-smtp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/primelogiclabio/mailroom-smtp/tree/v0.1.0

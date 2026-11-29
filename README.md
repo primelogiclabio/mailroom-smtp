@@ -5,10 +5,9 @@ on-premises relay, a provider's SMTP service, or [Mailpit](https://mailpit.axlle
 mailroom app can use SMTP next to its other providers, with routing and failover. It is built on the Jakarta Mail 2.1
 API with [Eclipse Angus Mail](https://eclipse-ee4j.github.io/angus-mail/) as the implementation.
 
-> **Status:** 0.1.0 is released. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
-> or plain SMTP, with a login, and sends batches over one connection. On `main` (0.2.0-SNAPSHOT) each SMTP reply
-> maps to its failure kind; in 0.1.0 failures are only sorted by phase (a refused recipient or a 5xx is
-> `UNKNOWN_OUTCOME`). Snapshots of the next version are published from `main`.
+> **Status:** 0.2.0 is released. The transport sends text, HTML, attachments and inline images over STARTTLS, SMTPS
+> or plain SMTP, with a login, and sends batches over one connection; each SMTP reply maps to its failure kind (in
+> 0.1.0 failures were only sorted by phase). Snapshots of the next version are published from `main`.
 
 ## Quick start
 
@@ -22,7 +21,7 @@ Pick the set by the Java your app runs on: `mailroom-smtp` on Java 21 or newer, 
 <dependency>
     <groupId>io.primelogiclab.mailroom</groupId>
     <artifactId>mailroom-smtp</artifactId>   <!-- or mailroom-smtp-java8 -->
-    <version>0.1.0</version>
+    <version>0.2.0</version>
 </dependency>
 ```
 
@@ -253,7 +252,7 @@ Artifacts are published to `https://repo.primelogiclab.io`, which can be read wi
 </repositories>
 ```
 
-Coordinates: groupId `io.primelogiclab.mailroom`, artifactIds as above, version `0.1.0`. Only the `releases`
+Coordinates: groupId `io.primelogiclab.mailroom`, artifactIds as above, version `0.2.0`. Only the `releases`
 repository is needed for a release.
 
 ## Building
@@ -302,6 +301,8 @@ MAILPIT_API=http://localhost:8025 ./mvnw verify -Dtest.jdk=21 -Dtest='MailpitTes
 
 | mailroom-smtp | Runs on | Built with |
 | --- | --- | --- |
+| 0.2.x | Java 21, 25 | Maven 3.9+, JDK 21+ and a JDK 8 toolchain, [mailroom-parent](https://github.com/primelogiclabio/mailroom-parent) 0.3.0, mailroom 0.1.x, Jakarta Mail API 2.1.5, Angus Mail 2.0.5 |
+| 0.2.x, `-java8` set | Java 8 | The same |
 | 0.1.x | Java 21, 25 | Maven 3.9+, JDK 21+ and a JDK 8 toolchain, [mailroom-parent](https://github.com/primelogiclabio/mailroom-parent) 0.3.0, mailroom 0.1.x, Jakarta Mail API 2.1.5, Angus Mail 2.0.5 |
 | 0.1.x, `-java8` set | Java 8 | The same |
 
