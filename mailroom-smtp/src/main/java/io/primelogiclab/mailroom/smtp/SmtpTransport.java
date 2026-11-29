@@ -6,6 +6,7 @@ import io.primelogiclab.mailroom.FailureKind;
 import io.primelogiclab.mailroom.Secret;
 import io.primelogiclab.mailroom.SendFailedException;
 import io.primelogiclab.mailroom.SendResult;
+import io.primelogiclab.mailroom.spi.BatchItemResult;
 import io.primelogiclab.mailroom.spi.Capability;
 import io.primelogiclab.mailroom.spi.MailTransport;
 import io.primelogiclab.mailroom.spi.Precheck;
@@ -14,10 +15,13 @@ import io.primelogiclab.mailroom.spi.TransportCapabilities;
 import jakarta.mail.MessagingException;
 import jakarta.mail.Session;
 import jakarta.mail.Transport;
+import jakarta.mail.internet.InternetAddress;
 import java.io.UnsupportedEncodingException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -43,7 +47,8 @@ import javax.net.ssl.SSLSocketFactory;
  * the server's certificate and host name checked; then the login, if a username is set, and the message. The
  * transport writes its own {@code Message-ID}, on the from address's domain, and returns it, angle brackets included,
  * as the result's message id. The password is read from its {@link Secret} for each send, so a rotated one is picked
- * up. See the package documentation for how an email becomes MIME.
+ * up. See the package documentation for how an email becomes MIME. {@link #sendBatch} sends a list of emails over
+ * one connection, with one login, opening a new one after a failure or every 100 messages.
  *
  * <p>The precheck asks for a from address, a text or HTML body (SMTP has no provider templates), an HTML body for
  * inline parts to sit beside, and metadata that fits on one header line. Size and recipient limits are the server's.
@@ -62,6 +67,7 @@ public final class SmtpTransport implements MailTransport {
 
     static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
     static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(30);
+    static final int DEFAULT_MESSAGES_PER_CONNECTION = 100;
 
     private static final Duration MIN_TIMEOUT = Duration.ofMillis(1);
     private static final Duration MAX_TIMEOUT = Duration.ofMillis(Integer.MAX_VALUE);
@@ -79,6 +85,7 @@ public final class SmtpTransport implements MailTransport {
     private final Secret password;
     private final Duration connectTimeout;
     private final Duration readTimeout;
+    private final int messagesPerConnection;
     private final SSLSocketFactory sslSockets;
     private final ScheduledThreadPoolExecutor writeTimeouts;
     private final Session session;
@@ -94,6 +101,7 @@ public final class SmtpTransport implements MailTransport {
         this.password = builder.password;
         this.connectTimeout = builder.connectTimeout;
         this.readTimeout = builder.readTimeout;
+        this.messagesPerConnection = builder.messagesPerConnection;
         this.sslSockets = builder.sslSockets;
         this.writeTimeouts = new ScheduledThreadPoolExecutor(1, new WriteTimeoutThreads(builder.name));
         this.writeTimeouts.setRemoveOnCancelPolicy(true);
@@ -175,7 +183,7 @@ public final class SmtpTransport implements MailTransport {
         Objects.requireNonNull(context, "context");
         try {
             if (closed.get()) {
-                throw SendFailedException.builder(FailureKind.UNAVAILABLE, "the transport is closed").build();
+                throw closedFailure();
             }
             Optional<String> problem = problem(email);
             if (problem.isPresent()) {
@@ -183,39 +191,120 @@ public final class SmtpTransport implements MailTransport {
             }
             AngusLogging.guard();
             Session session = session(context);
-            Instant now = context.clock().instant();
-            SmtpMessage message = message(session, email, now);
-            String secret = password();
-            Transport transport;
+            SmtpMessage message = message(session, email, context.clock().instant());
+            Connection connection = new Connection(session, password());
             try {
-                transport = session.getTransport(security.protocol());
-            } catch (MessagingException e) {
-                throw SendFailedException.builder(FailureKind.UNAVAILABLE,
-                        "Angus Mail has no " + security.protocol() + " provider").build();
-            }
-            try {
-                try {
-                    transport.connect(host, port, username, secret);
-                } catch (MessagingException e) {
-                    throw SmtpFailures.connecting(e, transport, where());
-                }
-                try {
-                    transport.sendMessage(message, SmtpMime.envelope(email));
-                } catch (MessagingException e) {
-                    throw SmtpFailures.sending(e, transport);
-                }
+                connection.open();
+                return connection.deliver(message, email, context);
             } finally {
-                closeQuietly(transport);
+                connection.close();
             }
-            return SendResult.builder()
-                    .transportName(name)
-                    .providerId(PROVIDER_ID)
-                    .providerMessageId(message.messageId())
-                    .acceptedAt(context.clock().instant())
-                    .build();
         } catch (SendFailedException e) {
-            throw e.toBuilder().transportName(name).providerId(PROVIDER_ID).build();
+            throw named(e);
         }
+    }
+
+    /**
+     * Sends the emails in order over one connection, with one login, instead of one connection each.
+     *
+     * <ul>
+     *   <li>An email {@link #precheck(Email)} rejects is an {@code INVALID_MESSAGE} item and doesn't touch the
+     *       connection.</li>
+     *   <li>After a failed email the connection is closed, and the next email gets a new one; the failed email is
+     *       not sent again, since it may have gone out.</li>
+     *   <li>After {@link Builder#messagesPerConnection(int) messagesPerConnection} messages (100 by default) the
+     *       transport quits and opens a new connection, since servers limit messages per connection.</li>
+     *   <li>If a connection can't be opened or the login is refused, that failure is every remaining email's, with
+     *       no further attempts; so is a password that can't be read.</li>
+     *   <li>The context's deadline is for the whole batch: it shortens the timeouts, and once it has passed the
+     *       remaining emails are {@code UNAVAILABLE} without being sent.</li>
+     * </ul>
+     *
+     * @param emails  the emails
+     * @param context the attempt
+     * @return one item per email, in the same order
+     * @since 0.1.0
+     */
+    @Override
+    public List<BatchItemResult> sendBatch(List<Email> emails, SendContext context) {
+        Objects.requireNonNull(emails, "emails");
+        Objects.requireNonNull(context, "context");
+        List<BatchItemResult> results = new ArrayList<>(emails.size());
+        if (emails.isEmpty()) {
+            return results;
+        }
+        Batch batch = new Batch();
+        if (closed.get()) {
+            batch.closed = closedFailure();
+        } else {
+            AngusLogging.guard();
+            Session session = session(context);
+            try {
+                batch.connection = new Connection(session, password());
+            } catch (SendFailedException e) {
+                batch.failure = e;
+            }
+        }
+        try {
+            for (Email email : emails) {
+                Objects.requireNonNull(email, "email");
+                try {
+                    results.add(BatchItemResult.succeeded(sendInBatch(email, context, batch)));
+                } catch (SendFailedException e) {
+                    results.add(BatchItemResult.failed(named(e)));
+                }
+            }
+        } finally {
+            if (batch.connection != null) {
+                batch.connection.close();
+            }
+        }
+        return results;
+    }
+
+    private SendResult sendInBatch(Email email, SendContext context, Batch batch) {
+        if (batch.closed != null) {
+            throw batch.closed.toBuilder().build();
+        }
+        Optional<String> problem = problem(email);
+        if (problem.isPresent()) {
+            throw SendFailedException.builder(FailureKind.INVALID_MESSAGE, problem.get()).build();
+        }
+        if (batch.failure != null) {
+            throw batch.failure.toBuilder().build();
+        }
+        if (context.timeLeft().filter(Duration::isZero).isPresent()) {
+            throw SendFailedException.builder(FailureKind.UNAVAILABLE,
+                    "the attempt's deadline passed before this email was sent").build();
+        }
+        Connection connection = batch.connection;
+        SmtpMessage message = message(connection.session, email, context.clock().instant());
+        if (!connection.isOpen()) {
+            try {
+                connection.open();
+            } catch (SendFailedException e) {
+                batch.failure = e;
+                throw e;
+            }
+        }
+        try {
+            return connection.deliver(message, email, context);
+        } catch (SendFailedException e) {
+            connection.close();
+            throw e;
+        } finally {
+            if (connection.messages >= messagesPerConnection) {
+                connection.close();
+            }
+        }
+    }
+
+    private SendFailedException named(SendFailedException failure) {
+        return failure.toBuilder().transportName(name).providerId(PROVIDER_ID).build();
+    }
+
+    private static SendFailedException closedFailure() {
+        return SendFailedException.builder(FailureKind.UNAVAILABLE, "the transport is closed").build();
     }
 
     /**
@@ -331,6 +420,81 @@ public final class SmtpTransport implements MailTransport {
         };
     }
 
+    /** One SMTP connection: opened once, then one message after another. Used by one thread at a time. */
+    private final class Connection {
+
+        final Session session;
+        private final String secret;
+        private Transport transport;
+        int messages;
+
+        Connection(Session session, String secret) {
+            this.session = session;
+            this.secret = secret;
+        }
+
+        boolean isOpen() {
+            return transport != null;
+        }
+
+        /** Connects, switches to TLS and logs in. */
+        void open() {
+            Transport opening;
+            try {
+                opening = session.getTransport(security.protocol());
+            } catch (MessagingException e) {
+                throw SendFailedException.builder(FailureKind.UNAVAILABLE,
+                        "Angus Mail has no " + security.protocol() + " provider").build();
+            }
+            try {
+                opening.connect(host, port, username, secret);
+            } catch (MessagingException e) {
+                SendFailedException failure = SmtpFailures.connecting(e, opening, where());
+                closeQuietly(opening);
+                throw failure;
+            }
+            transport = opening;
+            messages = 0;
+        }
+
+        /** Sends one message over the open connection. */
+        SendResult deliver(SmtpMessage message, Email email, SendContext context) {
+            InternetAddress[] envelope;
+            try {
+                envelope = SmtpMime.envelope(email);
+            } catch (MessagingException e) {
+                throw SendFailedException.builder(FailureKind.INVALID_MESSAGE,
+                        "a recipient can't be written as an SMTP address").build();
+            }
+            messages++;
+            try {
+                transport.sendMessage(message, envelope);
+            } catch (MessagingException e) {
+                throw SmtpFailures.sending(e, transport);
+            }
+            return SendResult.builder()
+                    .transportName(name)
+                    .providerId(PROVIDER_ID)
+                    .providerMessageId(message.messageId())
+                    .acceptedAt(context.clock().instant())
+                    .build();
+        }
+
+        void close() {
+            if (transport != null) {
+                closeQuietly(transport);
+                transport = null;
+            }
+        }
+    }
+
+    /** A batch's state: its connection, or the failure every remaining email gets. */
+    private static final class Batch {
+        Connection connection;
+        SendFailedException closed;
+        SendFailedException failure;
+    }
+
     /** Names the write-timeout thread after the transport; a daemon, so it never keeps the JVM alive. */
     private static final class WriteTimeoutThreads implements ThreadFactory {
 
@@ -365,6 +529,7 @@ public final class SmtpTransport implements MailTransport {
         private Secret password;
         private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT;
         private Duration readTimeout = DEFAULT_READ_TIMEOUT;
+        private int messagesPerConnection = DEFAULT_MESSAGES_PER_CONNECTION;
         private SSLSocketFactory sslSockets;
 
         private Builder() {
@@ -486,6 +651,23 @@ public final class SmtpTransport implements MailTransport {
          */
         public Builder readTimeout(Duration timeout) {
             this.readTimeout = checkTimeout("read timeout", timeout);
+            return this;
+        }
+
+        /**
+         * Sets how many messages {@link SmtpTransport#sendBatch} sends over one connection before it quits and opens
+         * a new one. Servers limit messages per connection, and one that drops the connection fails the next email.
+         *
+         * @param messages at least 1; 100 by default
+         * @return this builder
+         * @throws IllegalArgumentException if the number is below 1
+         * @since 0.1.0
+         */
+        public Builder messagesPerConnection(int messages) {
+            if (messages < 1) {
+                throw new IllegalArgumentException("the messages per connection must be at least 1");
+            }
+            this.messagesPerConnection = messages;
             return this;
         }
 
