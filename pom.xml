@@ -63,7 +63,7 @@
         <!-- Both sets: Angus Mail 2.0.x is the last line for Java 8 (2.0.1 fixed Java SE 8; 2.1 needs Java 11). -->
         <jakarta-mail-api.version>2.1.5</jakarta-mail-api.version>
         <angus-mail.version>2.0.5</angus-mail.version>
-        <build-helper.version>3.8.0</build-helper.version>
+        <build-helper.version>3.9.0</build-helper.version>
     </properties>
 
     <dependencyManagement>
